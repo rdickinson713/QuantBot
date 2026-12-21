@@ -329,6 +329,8 @@ class TradingBot:
                     timestamp_utc=current_utc,
                 )
                 positions_meta.pop(pos.symbol, None)
+                last_exit_dates = self._state.setdefault("last_exit_dates", {})
+                last_exit_dates[pos.symbol.upper()] = current_utc.date().isoformat()
                 exits.append(pos.symbol)
             else:
                 new_trail = exit_signal.trailing_stop_price
@@ -347,14 +349,24 @@ class TradingBot:
         brake_tripped = False
         held_symbols = {pos.symbol.upper() for pos in remaining_positions}
         exclusions = {str(s).strip().upper() for s in self.config.get("exclusions", [])}
+        last_exit_dates = self._state.get("last_exit_dates", {})
+        reentry_cooldown_days = 3
 
         if active_regime != "free_fall" and len(remaining_positions) < max_open_positions:
+            candidates: list[tuple[float, str, Any, Any]] = []
             for symbol in self.config.get("universe", []):
-                if len(remaining_positions) + len(entries) >= max_open_positions:
-                    break
                 sym_upper = str(symbol).strip().upper()
                 if sym_upper in held_symbols or sym_upper in exclusions:
                     continue
+
+                last_exit_raw = last_exit_dates.get(sym_upper)
+                if last_exit_raw:
+                    try:
+                        last_exit_dt = datetime.fromisoformat(last_exit_raw).date()
+                        if (current_utc.date() - last_exit_dt).days < reentry_cooldown_days:
+                            continue
+                    except ValueError:
+                        pass
 
                 hourly_res = self.data_feed.fetch_bars(
                     symbol,
@@ -365,7 +377,7 @@ class TradingBot:
                 daily_res = self.data_feed.fetch_bars(
                     symbol,
                     timeframe=daily_tf,
-                    start=current_utc - timedelta(days=120),
+                    start=current_utc - timedelta(days=320),
                     end=current_utc,
                 )
 
@@ -380,6 +392,21 @@ class TradingBot:
                     or entry_signal.stop_price is None
                 ):
                     continue
+
+                daily_closes = daily_res.df["close"].astype(float)
+                mom20 = (
+                    float(daily_closes.iloc[-1] / daily_closes.iloc[-21] - 1.0)
+                    if len(daily_closes) >= 21
+                    else 0.0
+                )
+                candidates.append((mom20, symbol, hourly_res, entry_signal))
+
+            # Prioritize leaders by 20-day relative strength before filling remaining slots.
+            candidates.sort(key=lambda item: item[0], reverse=True)
+
+            for _, symbol, hourly_res, entry_signal in candidates:
+                if len(remaining_positions) + len(entries) >= max_open_positions:
+                    break
 
                 risk_mult = (
                     entry_signal.risk_multiplier

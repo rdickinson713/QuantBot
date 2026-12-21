@@ -239,6 +239,8 @@ def simulate_window(
     peak_equity = float(initial_capital)
     start_of_day_equity = float(initial_capital)
     open_positions: dict[str, _SimPosition] = {}
+    last_exit_day_idx: dict[str, int] = {}
+    reentry_cooldown_days = 3
     num_trades = 0
     brake_tripped = False
 
@@ -254,7 +256,7 @@ def simulate_window(
 
     lookback_bars = 250
 
-    for bar_ts in spy_window.index:
+    for day_i, bar_ts in enumerate(spy_window.index):
         day_key = pd.Timestamp(bar_ts).normalize()
         spy_close = float(spy_window.loc[bar_ts, "close"])
         bh_equity_curve.append(float(initial_capital) * (spy_close / bh_base_price))
@@ -295,15 +297,14 @@ def simulate_window(
                 current_stop=pos.stop_price,
             )
 
-            force_max_hold_exit = pos.trading_days_held >= max_trading_days
-            if exit_signal.action == "EXIT" or force_max_hold_exit:
-                if exit_signal.action == "EXIT" and exit_signal.stop_price is not None and exit_signal.target_price is None:
+            if exit_signal.action == "EXIT":
+                if exit_signal.stop_price is not None and exit_signal.target_price is None:
                     stop_level = float(exit_signal.stop_price)
                     if bar_low <= stop_level:
                         raw_exit = min(bar_open, stop_level) if bar_open < stop_level else stop_level
                     else:
                         raw_exit = bar_close
-                elif exit_signal.action == "EXIT" and exit_signal.target_price is not None:
+                elif exit_signal.target_price is not None:
                     target_level = float(exit_signal.target_price)
                     if bar_close >= target_level:
                         raw_exit = bar_close
@@ -318,6 +319,7 @@ def simulate_window(
                 fee = pos.shares * fee_per_share
                 cash += (pos.shares * fill_exit) - fee
                 num_trades += 1
+                last_exit_day_idx[sym] = day_i
                 del open_positions[sym]
             elif exit_signal.trailing_stop_price is not None:
                 pos.stop_price = max(pos.stop_price, float(exit_signal.trailing_stop_price))
@@ -355,10 +357,11 @@ def simulate_window(
             and active_regime != "free_fall"
             and len(open_positions) < max_open_positions
         ):
+            candidates: list[tuple[float, str, int, Any]] = []
             for sym in universe_symbols:
-                if len(open_positions) >= max_open_positions:
-                    break
                 if sym in open_positions:
+                    continue
+                if sym in last_exit_day_idx and (day_i - last_exit_day_idx[sym]) < reentry_cooldown_days:
                     continue
 
                 sym_daily = normalized_daily[sym]
@@ -385,6 +388,20 @@ def simulate_window(
                 ):
                     continue
 
+                mom20 = (
+                    float(daily_slice["close"].iloc[-1] / daily_slice["close"].iloc[-21] - 1.0)
+                    if len(daily_slice) >= 21
+                    else 0.0
+                )
+                candidates.append((mom20, sym, pos_idx, entry_signal))
+
+            # Rank simultaneous candidates by 20-day relative strength (strongest first).
+            candidates.sort(key=lambda item: item[0], reverse=True)
+
+            for _, sym, pos_idx, entry_signal in candidates:
+                if len(open_positions) >= max_open_positions:
+                    break
+
                 risk_mult = REGIME_RISK_MULTIPLIERS.get(active_regime, entry_signal.risk_multiplier)
                 effective_entry = float(entry_signal.entry_price) + slippage_per_share
                 stop_p = float(entry_signal.stop_price)
@@ -406,7 +423,7 @@ def simulate_window(
 
                 cash -= shares * effective_entry + shares * fee_per_share
                 num_trades += 1
-                bar_high = float(sym_daily.iloc[pos_idx]["high"])
+                bar_high = float(normalized_daily[sym].iloc[pos_idx]["high"])
                 open_positions[sym] = _SimPosition(
                     symbol=sym,
                     shares=shares,

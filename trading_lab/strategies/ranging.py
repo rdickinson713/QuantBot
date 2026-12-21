@@ -29,8 +29,11 @@ def evaluate_entry(
     hourly_df: pd.DataFrame,
     daily_df: pd.DataFrame | None = None,
 ) -> TradeSignal:
-    """Evaluate a strictly causal RANGING lower-Bollinger-Band mean-reversion entry."""
-    del daily_df  # RANGING entry uses 1H Bollinger Bands only; kept for shared interface.
+    """Evaluate a strictly causal RANGING lower-Bollinger-Band mean-reversion entry.
+
+    Includes a falling-knife guard: when ``daily_df`` provides at least 200 completed
+    daily bars, entries are only allowed while daily close is above the 200-day SMA.
+    """
     ts = extract_latest_timestamp(hourly_df)
 
     if hourly_df is None or len(hourly_df) < 20:
@@ -43,6 +46,24 @@ def evaluate_entry(
             reason=f"Insufficient 1H bars ({count}/20 required).",
             timestamp=ts,
         )
+
+    if daily_df is not None and len(daily_df) >= 200:
+        daily = normalize_ohlcv(daily_df, required_cols={"close"})
+        daily_close_series = daily["close"].astype(float)
+        latest_daily_close = float(daily_close_series.iloc[-1])
+        sma200 = float(daily_close_series.rolling(200, min_periods=200).mean().iloc[-1])
+        if not pd.isna(sma200) and latest_daily_close <= sma200:
+            return TradeSignal(
+                symbol=symbol,
+                regime=REGIME,
+                action="HOLD",
+                risk_multiplier=0.0,
+                reason=(
+                    f"RANGING falling-knife guard: daily close {latest_daily_close:.2f} "
+                    f"<= 200-day SMA {sma200:.2f}."
+                ),
+                timestamp=ts,
+            )
 
     hourly = normalize_ohlcv(hourly_df, required_cols={"high", "low", "close"})
     ts = extract_latest_timestamp(hourly)
