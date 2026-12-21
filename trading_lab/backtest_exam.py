@@ -9,7 +9,7 @@ slippage on entry and exit plus per-share regulatory fees), and risk limits.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 import sys
@@ -572,7 +572,7 @@ def load_exam_data(
             symbols.append(sym)
 
     start_dt = datetime.fromisoformat(start_date).replace(tzinfo=timezone.utc)
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(timezone.utc) - timedelta(minutes=20)
     end_dt = min(
         datetime.fromisoformat(end_date).replace(tzinfo=timezone.utc),
         now_utc,

@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from alpaca.data.enums import DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest, StockLatestQuoteRequest
 from alpaca.data.timeframe import TimeFrame
@@ -181,9 +182,18 @@ class AlpacaDataFeed:
         try:
             response = self._client.get_stock_bars(request)
         except Exception as exc:
-            raise DataFeedError(
-                f"Failed to fetch {timeframe} bars for '{symbol}' from Alpaca: {exc}"
-            ) from exc
+            if "recent SIP" in str(exc):
+                try:
+                    request_kwargs["feed"] = DataFeed.IEX
+                    response = self._client.get_stock_bars(StockBarsRequest(**request_kwargs))
+                except Exception as iex_exc:
+                    raise DataFeedError(
+                        f"Failed to fetch {timeframe} bars for '{symbol}' from Alpaca (IEX fallback): {iex_exc}"
+                    ) from iex_exc
+            else:
+                raise DataFeedError(
+                    f"Failed to fetch {timeframe} bars for '{symbol}' from Alpaca: {exc}"
+                ) from exc
 
         df = self._normalize_bars_response(response, symbol=symbol)
         if df.empty:
@@ -208,9 +218,19 @@ class AlpacaDataFeed:
         try:
             response = self._client.get_stock_latest_quote(request)
         except Exception as exc:
-            raise DataFeedError(
-                f"Failed to fetch latest quote for '{symbol}' from Alpaca: {exc}"
-            ) from exc
+            if "recent SIP" in str(exc):
+                try:
+                    response = self._client.get_stock_latest_quote(
+                        StockLatestQuoteRequest(symbol_or_symbols=symbol, feed=DataFeed.IEX)
+                    )
+                except Exception as iex_exc:
+                    raise DataFeedError(
+                        f"Failed to fetch latest quote for '{symbol}' from Alpaca (IEX fallback): {iex_exc}"
+                    ) from iex_exc
+            else:
+                raise DataFeedError(
+                    f"Failed to fetch latest quote for '{symbol}' from Alpaca: {exc}"
+                ) from exc
 
         if not response or symbol not in response:
             raise DataFeedError(f"No latest quote returned for symbol '{symbol}'.")
