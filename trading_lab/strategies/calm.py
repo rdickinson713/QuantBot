@@ -1,63 +1,193 @@
-"""Playbook 1: CALM Regime Strategy (Phase 2 Scaffold).
+"""Playbook 1: CALM Regime Strategy (Trend Following).
 
-Market Context
---------------
-Active when SPY daily volatility is low (`ATR% <= 1.2%`) and price shows a
-healthy, orderly uptrend.
-
-Playbook Specification
-----------------------
-- **Risk Allocation**: 100% of base per-trade budget (`$50.00` on `$10,000`
-  account, i.e. `0.5%` equity risk).
-- **Entry (1H bars)**: Pullback into the rising short-term moving average /
-  support zone followed by a bullish 1H momentum trigger (e.g., close back
-  above the prior 1H high or EMA with confirming volume).
-- **Initial Stop**: Below the recent 1H swing low minus a small ATR buffer
-  (`1.0 * ATR_1H` or structural swing low), guaranteeing positive risk distance.
-- **Exit**:
-  - Target take-profit at `2.0R` to `3.0R` reward-to-risk, OR
-  - Trailing stop beneath higher swing lows / fast EMA break, OR
-  - Time stop at `max_trading_days = 14` (minimum hold `2` trading days unless
-    stopped out).
+Active when SPY daily volatility is low and price is in a healthy uptrend.
+- Risk allocation: 100% of base per-trade budget (``RISK_MULTIPLIER = 1.0``, $50 max).
+- Entry: Daily close > daily 50-day SMA AND 1H close > prior 20-bar highest high.
+- Initial stop: ``entry_price - 2.0 * atr14``.
+- Exit: Ratcheting trailing stop at ``highest_high_since_entry - 2.5 * atr14``.
 """
 
 from __future__ import annotations
 
-from typing import Any
-
 import pandas as pd
 
-REGIME_NAME = "calm"
-RISK_ALLOCATION_PCT = 1.00  # 100% of base trade risk ($50 on $10k)
-BASE_RISK_USD = 50.0
+from . import (
+    TradeSignal,
+    compute_atr,
+    extract_latest_timestamp,
+    normalize_ohlcv,
+)
+
+REGIME = "calm"
+RISK_MULTIPLIER = 1.0
 
 
 def evaluate_entry(
     symbol: str,
-    bars_1h: pd.DataFrame,
-    config: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Check if ``symbol`` has a valid CALM regime entry signal on 1H bars.
+    hourly_df: pd.DataFrame,
+    daily_df: pd.DataFrame | None = None,
+) -> TradeSignal:
+    """Evaluate a strictly causal CALM trend-following breakout entry."""
+    ts = extract_latest_timestamp(hourly_df)
 
-    Returns a signal dict (`symbol`, `side`, `entry_price`, `stop_price`,
-    `take_profit`, `reason`) or ``None`` if no setup is present.
-    """
-    raise NotImplementedError("Phase 2: Implement calm regime entry logic.")
+    if hourly_df is None or len(hourly_df) < 21:
+        count = 0 if hourly_df is None else len(hourly_df)
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason=f"Insufficient 1H bars ({count}/21 required).",
+            timestamp=ts,
+        )
 
+    if daily_df is None or len(daily_df) < 50:
+        count = 0 if daily_df is None else len(daily_df)
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason=f"Insufficient 1D bars ({count}/50 required).",
+            timestamp=ts,
+        )
 
-def calculate_initial_stop(
-    bars_1h: pd.DataFrame,
-    entry_price: float,
-) -> float:
-    """Compute the initial protective stop-loss price for a CALM setup."""
-    raise NotImplementedError("Phase 2: Implement calm initial stop calculation.")
+    hourly = normalize_ohlcv(hourly_df, required_cols={"high", "low", "close"})
+    daily = normalize_ohlcv(daily_df, required_cols={"close"})
+    ts = extract_latest_timestamp(hourly)
+
+    daily_close_series = daily["close"].astype(float)
+    daily_sma50 = float(daily_close_series.rolling(window=50, min_periods=50).mean().iloc[-1])
+    latest_daily_close = float(daily_close_series.iloc[-1])
+
+    if pd.isna(daily_sma50) or pd.isna(latest_daily_close):
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason="Daily close or 50-day SMA is NaN.",
+            timestamp=ts,
+        )
+
+    if latest_daily_close <= daily_sma50:
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason=(
+                f"Daily trend filter not met: close {latest_daily_close:.2f} "
+                f"<= 50-SMA {daily_sma50:.2f}."
+            ),
+            timestamp=ts,
+        )
+
+    prior_20_high = float(hourly["high"].astype(float).iloc[-21:-1].max())
+    latest_close = float(hourly["close"].astype(float).iloc[-1])
+    atr14 = float(compute_atr(hourly, period=14).iloc[-1])
+
+    if pd.isna(prior_20_high) or pd.isna(latest_close) or pd.isna(atr14) or atr14 <= 0.0:
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason="Hourly breakout or ATR(14) values are unavailable or non-positive.",
+            timestamp=ts,
+        )
+
+    if latest_close <= prior_20_high:
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            risk_multiplier=0.0,
+            reason=(
+                f"No 1H breakout: close {latest_close:.2f} "
+                f"<= prior 20-bar high {prior_20_high:.2f}."
+            ),
+            timestamp=ts,
+        )
+
+    stop_price = latest_close - 2.0 * atr14
+    return TradeSignal(
+        symbol=symbol,
+        regime=REGIME,
+        action="BUY",
+        entry_price=latest_close,
+        stop_price=stop_price,
+        risk_multiplier=RISK_MULTIPLIER,
+        reason=(
+            f"CALM breakout: 1H close {latest_close:.2f} > prior 20-bar high "
+            f"{prior_20_high:.2f} and 1D close {latest_daily_close:.2f} > 50-SMA "
+            f"{daily_sma50:.2f} (ATR14={atr14:.2f})."
+        ),
+        timestamp=ts,
+    )
 
 
 def evaluate_exit(
     symbol: str,
-    bars_1h: pd.DataFrame,
-    position: dict[str, Any],
-    config: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Evaluate whether an open CALM position should be exited or trailed."""
-    raise NotImplementedError("Phase 2: Implement calm regime exit logic.")
+    hourly_df: pd.DataFrame,
+    entry_price: float,
+    highest_high_since_entry: float,
+    trading_days_held: int = 0,
+    current_stop: float | None = None,
+) -> TradeSignal:
+    """Evaluate ratcheting ATR trailing stop for an open CALM position."""
+    del entry_price, trading_days_held  # Unused in CALM exit rules; kept for shared interface.
+
+    if hourly_df is None or hourly_df.empty:
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="HOLD",
+            trailing_stop_price=current_stop,
+            risk_multiplier=0.0,
+            reason="No 1H bars available to evaluate exit.",
+            timestamp=None,
+        )
+
+    hourly = normalize_ohlcv(hourly_df, required_cols={"high", "low", "close"})
+    ts = extract_latest_timestamp(hourly)
+    latest_close = float(hourly["close"].astype(float).iloc[-1])
+    latest_low = float(hourly["low"].astype(float).iloc[-1])
+    atr14 = float(compute_atr(hourly, period=14).iloc[-1])
+
+    if pd.isna(atr14):
+        effective_stop = current_stop
+    else:
+        new_trail = float(highest_high_since_entry) - 2.5 * atr14
+        effective_stop = (
+            max(float(current_stop), new_trail) if current_stop is not None else new_trail
+        )
+
+    if effective_stop is not None and (latest_close <= effective_stop or latest_low <= effective_stop):
+        return TradeSignal(
+            symbol=symbol,
+            regime=REGIME,
+            action="EXIT",
+            stop_price=effective_stop,
+            trailing_stop_price=effective_stop,
+            risk_multiplier=0.0,
+            reason=(
+                f"CALM trailing stop triggered: close {latest_close:.2f}, "
+                f"low {latest_low:.2f} <= stop {effective_stop:.2f}."
+            ),
+            timestamp=ts,
+        )
+
+    return TradeSignal(
+        symbol=symbol,
+        regime=REGIME,
+        action="HOLD",
+        trailing_stop_price=effective_stop,
+        risk_multiplier=0.0,
+        reason=(
+            f"Holding CALM position; trailing stop at {effective_stop:.2f}."
+            if effective_stop is not None
+            else "Holding CALM position; awaiting sufficient bars for ATR trailing stop."
+        ),
+        timestamp=ts,
+    )
