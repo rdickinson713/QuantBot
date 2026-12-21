@@ -1,6 +1,6 @@
 # Fly.io background worker configuration (no HTTP service)
 app = "swing-lab-v1"
-primary_region = "dfw"
+primary_region = "iad"
 
 [build]
 

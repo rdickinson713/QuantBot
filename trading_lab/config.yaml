@@ -64,7 +64,7 @@ regime:
 deployment:
   platform: "fly.io"
   app_name: "swing-lab-v1"
-  region: "dfw"
+  region: "iad"
   vm_size: "shared-cpu-1x"
   memory_mb: 256
   volume_mount: "/data"
