@@ -1,0 +1,76 @@
+# QuantBot / Swing Lab v1 Configuration
+# ==============================================================================
+# SAFETY LOCK:
+# `mode` MUST stay locked to "paper" until the user explicitly types "go live".
+# Never modify `risk` thresholds or `mode` programmatically.
+# ==============================================================================
+
+mode: "paper"  # MUST stay locked to paper until user explicitly types "go live"
+market: "US_STOCKS_ETFS"
+
+universe:
+  - "SPY"
+  - "QQQ"
+  - "IWM"
+  - "XLK"
+  - "XLF"
+  - "XLE"
+  - "XLV"
+  - "AAPL"
+  - "MSFT"
+  - "NVDA"
+
+exclusions: []
+
+timeframes:
+  regime: "1Day"
+  entry: "1Hour"
+
+holding_period:
+  min_trading_days: 2
+  max_trading_days: 14
+  overnight_allowed: true
+
+broker:
+  name: "alpaca"
+  endpoint: "https://paper-api.alpaca.markets"
+  paper: true
+
+capital:
+  starting_usd: 10000.0
+
+risk:
+  max_risk_per_trade_pct: 0.005       # 0.5% ($50 on $10,000 starting capital)
+  max_daily_loss_pct: 0.02            # 2.0% daily loss circuit breaker
+  max_total_drawdown_pct: 0.10        # 10.0% total drawdown circuit breaker
+  max_open_positions: 4               # Maximum concurrent open positions
+  data_freshness_max_age_minutes: 15  # Reject stale market data older than 15m
+
+regime:
+  benchmark_symbol: "SPY"
+  confirmation_bars: 3
+  sma_fast: 50
+  sma_slow: 200
+  atr_period: 14
+  adx_period: 14
+  calm_atr_pct_max: 0.012
+  ranging_sma_band_pct: 0.025
+  ranging_adx_max: 20.0
+  nervous_atr_pct_min: 0.012
+  nervous_atr_pct_max: 0.025
+  free_fall_atr_pct_min: 0.025
+  free_fall_3day_drop_pct: 0.05
+
+deployment:
+  platform: "fly.io"
+  app_name: "swing-lab-v1"
+  region: "dfw"
+  vm_size: "shared-cpu-1x"
+  memory_mb: 256
+  volume_mount: "/data"
+  volume_size_gb: 1
+
+schedules:
+  night_shift: "02:00"
+  morning_report: "08:00"
+  timezone: "America/New_York"

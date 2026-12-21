@@ -1,0 +1,17 @@
+# Fly.io background worker configuration (no HTTP service)
+app = "swing-lab-v1"
+primary_region = "dfw"
+
+[build]
+
+[env]
+  DATA_DIR = "/data"
+
+[mounts]
+  source = "trading_lab_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
