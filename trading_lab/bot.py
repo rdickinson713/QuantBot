@@ -427,6 +427,14 @@ class TradingBot:
                 if shares <= 0:
                     continue
 
+                if hasattr(self.data_feed, "fetch_latest_quote_timestamp"):
+                    try:
+                        latest_data_ts: datetime | None = self.data_feed.fetch_latest_quote_timestamp(symbol)
+                    except Exception:
+                        latest_data_ts = None
+                else:
+                    latest_data_ts = hourly_res.latest_bar_timestamp
+
                 risk_request = OrderRiskRequest(
                     symbol=symbol,
                     shares=shares,
@@ -437,7 +445,7 @@ class TradingBot:
                     peak_equity=float(self.peak_equity),
                     start_of_day_equity=float(account.last_equity),
                     today_pnl=float(account.today_pnl),
-                    latest_data_timestamp=hourly_res.latest_bar_timestamp,
+                    latest_data_timestamp=latest_data_ts,
                     mode=str(self.config.get("mode", "")),
                     broker_endpoint=str(self.config.get("broker", {}).get("endpoint", "")),
                     now_utc=current_utc,
@@ -751,6 +759,7 @@ class TradingBot:
     def run_forever(
         self,
         poll_interval_seconds: int = 60,
+        trading_cycle_interval_minutes: int = 15,
         max_iterations: int | None = None,
     ) -> None:
         """Run the 24/7 ET scheduler + market-hours loop with graceful shutdown."""
@@ -765,6 +774,8 @@ class TradingBot:
         schedules = self.config.get("schedules", {})
         night_shift_time = str(schedules.get("night_shift", "02:00"))
         morning_report_time = str(schedules.get("morning_report", "08:00"))
+        cycle_interval = timedelta(minutes=max(1, trading_cycle_interval_minutes))
+        last_cycle_utc: datetime | None = None
 
         iterations = 0
         while not self._stop_event.is_set():
@@ -797,9 +808,12 @@ class TradingBot:
                 except Exception as exc:
                     self.risk_brake.send_telegram_alert(f"Morning Report error: {exc}")
 
-            if is_market_hours(now_utc):
+            if is_market_hours(now_utc) and (
+                last_cycle_utc is None or (now_utc - last_cycle_utc) >= cycle_interval
+            ):
                 try:
                     self.run_trading_cycle(now_utc=now_utc)
+                    last_cycle_utc = now_utc
                 except Exception as exc:
                     self.risk_brake.send_telegram_alert(f"Trading cycle error: {exc}")
 
