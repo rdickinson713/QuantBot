@@ -517,6 +517,72 @@ def test_run_trading_cycle_full_flow_submits_and_logs(tmp_path: Path) -> None:
     saved_state = json.loads((tmp_path / "bot_state.json").read_text(encoding="utf-8"))
     assert saved_state["peak_equity"] == 10500.0
 
+    # Verify instant BUY Telegram notification was dispatched
+    assert len(sent_alerts) == 1
+    assert "[PAPER] BUY AAPL" in sent_alerts[0]
+    assert "Stop:" in sent_alerts[0]
+    assert "Risk:" in sent_alerts[0]
+
+
+def test_run_trading_cycle_sends_sell_telegram_notification(tmp_path: Path) -> None:
+    """Closing a position sends an instant [PAPER] SELL Telegram notification."""
+    from broker import PositionSnapshot
+
+    now_utc = datetime(2026, 6, 15, 15, 0, tzinfo=timezone.utc)
+    spy_daily = _make_daily_calm_spy_df(now_utc, bars=240)
+    # Hourly bar dropping below the existing trailing stop to trigger EXIT
+    aapl_hourly = _make_hourly_calm_breakout_df(now_utc - timedelta(minutes=2), bars=40, breakout=False)
+    aapl_hourly.iloc[-1, aapl_hourly.columns.get_loc("low")] = 90.0
+    aapl_hourly.iloc[-1, aapl_hourly.columns.get_loc("close")] = 91.0
+
+    feed = FakeDataFeed(
+        {
+            ("SPY", "1Day"): spy_daily,
+            ("AAPL", "1Hour"): aapl_hourly,
+            ("AAPL", "1Day"): spy_daily,
+            ("MSFT", "1Hour"): _make_hourly_calm_breakout_df(now_utc - timedelta(minutes=2), bars=40, breakout=False),
+            ("MSFT", "1Day"): spy_daily,
+        }
+    )
+    broker = FakeBroker(
+        positions=[
+            PositionSnapshot(
+                symbol="AAPL",
+                qty=10,
+                avg_entry_price=100.0,
+                current_price=91.0,
+                unrealized_pl=-90.0,
+            )
+        ]
+    )
+    logger = TradingLogger(data_dir=tmp_path)
+    sent_alerts: list[str] = []
+    brake = RiskBrake(
+        data_dir=tmp_path,
+        cancel_entries_fn=broker.cancel_open_entry_orders,
+        telegram_sender=lambda msg: sent_alerts.append(msg) or True,
+    )
+    bot = TradingBot(
+        config=_base_config(),
+        data_feed=feed,
+        broker=broker,
+        risk_brake=brake,
+        logger=logger,
+        data_dir=tmp_path,
+    )
+    bot._state["positions"]["AAPL"] = {
+        "entry_price": 100.0,
+        "highest_high": 105.0,
+        "stop_price": 95.0,
+        "entry_date": "2026-06-10",
+        "regime": "calm",
+    }
+
+    result = bot.run_trading_cycle(now_utc=now_utc)
+
+    assert result["exits"] == ["AAPL"]
+    assert any("[PAPER] SELL AAPL" in msg and "P&L: $-90.00" in msg for msg in sent_alerts)
+
 
 def test_run_trading_cycle_halts_cleanly_when_brake_paused(tmp_path: Path) -> None:
     """When RiskBrake is PAUSED, run_trading_cycle skips fetching and returns PAUSED."""

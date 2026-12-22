@@ -332,6 +332,10 @@ class TradingBot:
                 last_exit_dates = self._state.setdefault("last_exit_dates", {})
                 last_exit_dates[pos.symbol.upper()] = current_utc.date().isoformat()
                 exits.append(pos.symbol)
+                self.risk_brake.send_telegram_alert(
+                    f"[PAPER] SELL {pos.symbol} | {pos.qty} sh @ ${pos.current_price:.2f} | "
+                    f"P&L: ${pos.unrealized_pl:+.2f} | Regime: {active_regime} | {exit_signal.reason}"
+                )
             else:
                 new_trail = exit_signal.trailing_stop_price
                 if new_trail is not None and (current_stop_f is None or new_trail > current_stop_f):
@@ -484,6 +488,19 @@ class TradingBot:
                     held_symbols.add(sym_upper)
                     entries.append(symbol)
                     self._save_bot_state()
+                    risk_dollars = order_result.qty * (
+                        float(entry_signal.entry_price) - float(entry_signal.stop_price)
+                    )
+                    target_str = (
+                        f" | Target: ${entry_signal.target_price:.2f}"
+                        if entry_signal.target_price is not None
+                        else ""
+                    )
+                    self.risk_brake.send_telegram_alert(
+                        f"[PAPER] BUY {symbol} | {order_result.qty} sh @ ${float(entry_signal.entry_price):.2f} | "
+                        f"Stop: ${float(entry_signal.stop_price):.2f}{target_str} | "
+                        f"Risk: ${risk_dollars:.2f} | Regime: {active_regime}"
+                    )
 
         return {
             "status": "PAUSED" if brake_tripped else "OK",
