@@ -9,6 +9,7 @@ mode: "paper"  # MUST stay locked to paper until user explicitly types "go live"
 market: "US_STOCKS_ETFS"
 
 universe:
+  # Core V1 large-cap ETFs & mega-caps
   - "SPY"
   - "QQQ"
   - "IWM"
@@ -19,6 +20,20 @@ universe:
   - "AAPL"
   - "MSFT"
   - "NVDA"
+  # Diversified US mid/small-cap stocks (passed 2020-2026 walk-forward exam)
+  - "BLDR"
+  - "ACM"
+  - "OSK"
+  - "LSCC"
+  - "RMBS"
+  - "TXRH"
+  - "CROX"
+  - "ENSG"
+  - "EXEL"
+  - "HALO"
+  - "MTDR"
+  - "EWBC"
+  - "SF"
 
 exclusions: []
 
